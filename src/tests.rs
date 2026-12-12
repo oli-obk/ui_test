@@ -507,3 +507,25 @@ fn main() {
         }
     }
 }
+
+#[test]
+fn run_command_passes_a_too_long_command_line_through_an_argfile() {
+    let out_dir = std::env::temp_dir().join(format!("ui_test-argfile-{}", std::process::id()));
+    let config = Config {
+        out_dir: out_dir.clone(),
+        ..Config::dummy()
+    };
+    let mut cmd = std::process::Command::new("rustc");
+    cmd.arg("--print=sysroot");
+    for index in 0..200_000 {
+        cmd.arg(format!("-Ldependency=folder-{index}"));
+    }
+    let output = config.run_command(&mut cmd).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 0);
+    std::fs::remove_dir(&out_dir).unwrap();
+}

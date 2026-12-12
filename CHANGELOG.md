@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A command the system refuses to start because its command line is too long (os error 206 on Windows, `E2BIG` elsewhere) is started again with its arguments in an argfile.
+
 ### Changed
 
 ## [0.30.6] - 2026-05-29

@@ -15,10 +15,14 @@ use regex::bytes::Regex;
 use spanned::Spanned;
 use std::{
     collections::BTreeMap,
+    io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    sync::{atomic::AtomicBool, mpsc, Arc},
+    process::{Child, Command, Output, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::Duration,
 };
@@ -474,7 +478,11 @@ impl Config {
 
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        let child = cmd.spawn().map_err(|err| Errored {
+        let (child, argfile) = match cmd.spawn() {
+            Err(err) if command_line_too_big(&err) => self.spawn_through_argfile(cmd),
+            spawned => spawned.map(|child| (child, None)),
+        }
+        .map_err(|err| Errored {
             errors: vec![],
             stderr: err.to_string().into_bytes(),
             stdout: format!("could not spawn {:?} as a process", cmd.get_program()).into_bytes(),
@@ -485,6 +493,8 @@ impl Config {
         let (send, recv) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let output = child.wait_with_output();
+            let removed = argfile.map_or(Ok(()), std::fs::remove_file);
+            let output = output.and_then(|output| removed.map(|()| output));
             send.send(output).ok(); // this can fail if the receiver is already gone.
         });
         let Ok(output) = recv.recv_timeout(self.timeout) else {
@@ -509,6 +519,60 @@ impl Config {
             command: format!("{cmd:?}"),
         })
     }
+
+    /// Starts `cmd` again with its arguments in an argfile, one per line, as cargo retries a
+    /// command line the system refuses as too long:
+    /// <https://github.com/rust-lang/cargo/blob/master/crates/cargo-util/src/process_builder.rs>
+    fn spawn_through_argfile(&self, cmd: &Command) -> io::Result<(Child, Option<PathBuf>)> {
+        static ARGFILES: AtomicUsize = AtomicUsize::new(0);
+        let contents = cmd
+            .get_args()
+            .map(|arg| match arg.to_str() {
+                Some(text) if !text.contains('\n') => Ok(format!("{text}\n")),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{arg:?} cannot be written to an argfile, which holds one UTF-8 line per argument"),
+                )),
+            })
+            .collect::<io::Result<String>>()?;
+        std::fs::create_dir_all(&self.out_dir)?;
+        let argfile = self.out_dir.join(format!(
+            "ui_test-{}-{}.args",
+            std::process::id(),
+            ARGFILES.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&argfile, contents)?;
+        let mut retry = Command::new(cmd.get_program());
+        retry.arg(format!("@{}", argfile.display()));
+        for (key, value) in cmd.get_envs() {
+            match value {
+                Some(value) => retry.env(key, value),
+                None => retry.env_remove(key),
+            };
+        }
+        if let Some(folder) = cmd.get_current_dir() {
+            retry.current_dir(folder);
+        }
+        retry.stdout(Stdio::piped());
+        retry.stderr(Stdio::piped());
+        match retry.spawn() {
+            Ok(child) => Ok((child, Some(argfile))),
+            Err(err) => {
+                std::fs::remove_file(&argfile)?;
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Whether the system refused to start a process for its command line's length: Windows'
+/// `ERROR_FILENAME_EXCED_RANGE`, a Unix `E2BIG`.
+fn command_line_too_big(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    const TOO_BIG: i32 = 206;
+    #[cfg(not(windows))]
+    const TOO_BIG: i32 = 7;
+    err.raw_os_error() == Some(TOO_BIG)
 }
 
 /// Fail the test when mismatches are found, if provided the command string
