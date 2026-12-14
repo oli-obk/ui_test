@@ -18,7 +18,7 @@ use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::Arc;
 
 /// All information needed to run a single test
@@ -132,7 +132,6 @@ impl TestConfig {
     /// Produce the command that will be executed to run the test.
     pub fn build_command(&self, build_manager: &BuildManager) -> Result<Command, Errored> {
         let mut cmd = self.config.program.build(&self.config.out_dir);
-        cmd.stdin(Stdio::piped());
         cmd.arg(self.status.path());
         for r in self.comments() {
             cmd.args(&r.compile_flags);
@@ -384,11 +383,11 @@ impl TestConfig {
 
         let mut cmd = self.build_command(build_manager)?;
         let stdin = self.status.path().with_extension(self.extension("stdin"));
-        if stdin.exists() {
-            cmd.stdin(std::fs::File::open(stdin).unwrap());
-        }
-
-        let output = build_manager.config.run_command(&mut cmd)?;
+        let output = build_manager.config.run_command(
+            &mut cmd,
+            &self.config.program,
+            stdin.exists().then_some(stdin.as_path()),
+        )?;
 
         let output = self.check_test_result(&cmd, output)?;
 
@@ -412,10 +411,6 @@ impl TestConfig {
                 })
                 .into()
         })
-    }
-
-    pub(crate) fn aborted(&self) -> Result<(), Errored> {
-        self.config.aborted()
     }
 
     /// All the environment variables set for the given revision

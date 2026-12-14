@@ -37,7 +37,7 @@ fn cfgs(config: &Config) -> Result<Vec<Cfg>, Errored> {
     let mut cmd = config.program.build(&config.out_dir);
     cmd.arg(cfg);
     cmd.arg("--target").arg(config.target.as_ref().unwrap());
-    let output = config.run_command(&mut cmd)?;
+    let output = config.run_command(&mut cmd, &config.program, None)?;
 
     if !output.status.success() {
         return Err(Errored {
@@ -93,7 +93,7 @@ fn build_dependencies_inner(
 
     build.arg("--message-format=json");
 
-    let output = config.run_command(&mut build)?;
+    let output = config.run_command(&mut build, &info.program, None)?;
 
     if !output.status.success() {
         let stdout = output
@@ -239,7 +239,7 @@ fn build_dependencies_inner(
         .arg("--manifest-path")
         .arg(&info.crate_manifest_path);
     info.program.apply_env(&mut metadata);
-    let output = config.run_command(&mut metadata)?;
+    let output = config.run_command(&mut metadata, &info.program, None)?;
 
     if !output.status.success() {
         return Err(Errored {
