@@ -46,8 +46,9 @@ impl Flag for Run {
         }
         build_manager.add_new_job(config, move |config| {
             cmd.arg("--print").arg("file-names");
-            let output = cmd.output().unwrap();
-            config.aborted()?;
+            let output = config
+                .config
+                .run_command(&mut cmd, &config.config.program, None)?;
             assert!(output.status.success(), "{cmd:#?}: {output:#?}");
 
             let mut files = output.stdout.lines();
@@ -64,10 +65,11 @@ impl Flag for Run {
                 .status
                 .path()
                 .with_extension(format!("{revision}.stdin"));
-            if stdin.exists() {
-                exe.stdin(std::fs::File::open(stdin).unwrap());
-            }
-            let output = config.config.run_command(&mut exe)?;
+            let output = config.config.run_command(
+                &mut exe,
+                &config.config.program,
+                stdin.exists().then_some(stdin.as_path()),
+            )?;
 
             let mut errors = vec![];
 

@@ -10,10 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Build and run commands now apply a configurable timeout. The default is 60s.
+- `CommandBuilder::argfile`, set by `CommandBuilder::rustc()`: the arguments of a binary that reads `@path` argfiles are always passed in one.
 
 ### Fixed
 
+- rustc no longer fails to start with os error 206 on Windows when a test's dependencies make its command line too long, rustfix's and `//@run`'s builds included.
+
 ### Changed
+
+- `CommandBuilder` has a new public field, `argfile`. A driver built from `CommandBuilder::rustc()` that reads its own flags before rustc expands `@path`, as Miri reads `-Zmiri-*` and `--`, sets it to `false`.
 
 ## [0.30.6] - 2026-05-29
 
