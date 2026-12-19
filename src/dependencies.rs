@@ -24,6 +24,8 @@ pub struct Dependencies {
     /// All paths that must be imported with `-L dependency=`. This is for
     /// finding proc macros run on the host and dependencies for the target.
     pub import_paths: Vec<PathBuf>,
+    /// The search paths build scripts asked for, each as cargo reports it, with any kind it names.
+    pub linked_paths: Vec<PathBuf>,
     /// Unnamed dependencies that build scripts asked us to link
     pub import_libs: Vec<PathBuf>,
     /// The name as chosen in the `Cargo.toml` and its corresponding rmeta file.
@@ -137,6 +139,7 @@ fn build_dependencies_inner(
     // Collect all artifacts generated
     let artifact_output = output.stdout;
     let mut import_paths: HashSet<PathBuf> = HashSet::new();
+    let mut build_script_paths: HashSet<PathBuf> = HashSet::new();
     let mut import_libs: HashSet<PathBuf> = HashSet::new();
     let mut artifacts = HashMap::new();
     for line in artifact_output.lines() {
@@ -226,7 +229,7 @@ fn build_dependencies_inner(
                 linked_paths,
                 ..
             }) => {
-                import_paths.extend(linked_paths.into_iter().map(Into::into));
+                build_script_paths.extend(linked_paths.into_iter().map(Into::into));
                 import_libs.extend(linked_libs.into_iter().map(Into::into));
             }
             _ => {}
@@ -331,6 +334,7 @@ fn build_dependencies_inner(
             })
             .collect::<Result<Vec<_>, Errored>>()?;
         let import_paths = import_paths.into_iter().collect();
+        let linked_paths = build_script_paths.into_iter().collect();
         let import_libs = import_libs.into_iter().collect();
 
         if info.build_std.is_some() {
@@ -357,6 +361,7 @@ fn build_dependencies_inner(
         return Ok(Dependencies {
             dependencies,
             import_paths,
+            linked_paths,
             import_libs,
         });
     }
@@ -455,7 +460,13 @@ pub fn build_dependencies(
     }
     for import_path in dependencies.import_paths {
         args.push("-L".into());
-        args.push(import_path.into());
+        let mut path = OsString::from("dependency=");
+        path.push(import_path);
+        args.push(path);
+    }
+    for linked_path in dependencies.linked_paths {
+        args.push("-L".into());
+        args.push(linked_path.into());
     }
     for import_path in dependencies.import_libs {
         args.push("-l".into());
