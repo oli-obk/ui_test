@@ -132,7 +132,7 @@ impl TestConfig {
     /// Produce the command that will be executed to run the test.
     pub fn build_command(&self, build_manager: &BuildManager) -> Result<Command, Errored> {
         let mut cmd = self.config.program.build(&self.config.out_dir);
-        cmd.stdin(Stdio::piped());
+        cmd.stdin(Stdio::null()); // match the default of `Command::output`
         cmd.arg(self.status.path());
         for r in self.comments() {
             cmd.args(&r.compile_flags);
