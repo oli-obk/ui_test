@@ -15,10 +15,16 @@ use regex::bytes::Regex;
 use spanned::Spanned;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
+    fs::File,
+    io,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::{atomic::AtomicBool, mpsc, Arc},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::Duration,
 };
@@ -469,22 +475,57 @@ impl Config {
         }
     }
 
-    pub(crate) fn run_command(&self, cmd: &mut Command) -> Result<Output, Errored> {
+    /// Runs `cmd`, made by `program`, with the file `stdin` or an empty input, passing the
+    /// arguments through an argfile when `program` reads one.
+    pub(crate) fn run_command(
+        &self,
+        cmd: &mut Command,
+        program: &CommandBuilder,
+        stdin: Option<&Path>,
+    ) -> Result<Output, Errored> {
         self.aborted()?;
 
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-        let child = cmd.spawn().map_err(|err| Errored {
-            errors: vec![],
-            stderr: err.to_string().into_bytes(),
-            stdout: format!("could not spawn {:?} as a process", cmd.get_program()).into_bytes(),
-            command: format!("{cmd:?}"),
-        })?;
+        let stdin = match stdin {
+            Some(path) => File::open(path)
+                .map(Stdio::from)
+                .map_err(|err| not_spawned(cmd, err))?,
+            None => Stdio::piped(),
+        };
+        let argfile = if program.argfile {
+            self.write_argfile(cmd)
+                .map_err(|err| not_spawned(cmd, err))?
+        } else {
+            None
+        };
+        let mut through_argfile = argfile
+            .as_deref()
+            .map(|argfile| command_through_argfile(cmd, argfile));
+        let spawned = through_argfile
+            .as_mut()
+            .unwrap_or(&mut *cmd)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let child = match spawned {
+            Ok(child) => child,
+            Err(err) => {
+                let mut failure = not_spawned(cmd, err);
+                if let Some(Err(err)) = argfile.as_deref().map(std::fs::remove_file) {
+                    failure
+                        .stderr
+                        .extend(format!("\nthe argfile could not be removed: {err}").bytes());
+                }
+                return Err(failure);
+            }
+        };
 
         // We wait for the child in a thread, so that we can apply a timeout via a channel.
         let (send, recv) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let output = child.wait_with_output();
+            let removed = argfile.map_or(Ok(()), std::fs::remove_file);
+            let output = output.and_then(|output| removed.map(|()| output));
             send.send(output).ok(); // this can fail if the receiver is already gone.
         });
         let Ok(output) = recv.recv_timeout(self.timeout) else {
@@ -509,6 +550,59 @@ impl Config {
             command: format!("{cmd:?}"),
         })
     }
+
+    /// Writes `cmd`'s arguments to an argfile in `out_dir`, one a line, or none when an argument
+    /// would not read back as itself.
+    fn write_argfile(&self, cmd: &Command) -> io::Result<Option<PathBuf>> {
+        static ARGFILES: AtomicUsize = AtomicUsize::new(0);
+        // rustc reads an argfile's lines as UTF-8 and expands `@path` only on the command line:
+        // https://github.com/rust-lang/rust/blob/master/compiler/rustc_driver_impl/src/args.rs
+        let Some(contents) = cmd
+            .get_args()
+            .map(|arg| {
+                arg.to_str()
+                    .filter(|line| !line.contains(['\n', '\r']) && !line.starts_with('@'))
+                    .map(|line| format!("{line}\n"))
+            })
+            .collect::<Option<String>>()
+        else {
+            return Ok(None);
+        };
+        std::fs::create_dir_all(&self.out_dir)?;
+        let argfile = self.out_dir.join(format!(
+            "ui_test-{}-{}.args",
+            std::process::id(),
+            ARGFILES.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&argfile, contents)?;
+        Ok(Some(argfile))
+    }
+}
+
+fn not_spawned(cmd: &Command, err: io::Error) -> Errored {
+    Errored {
+        errors: vec![],
+        stderr: err.to_string().into_bytes(),
+        stdout: format!("could not spawn {:?} as a process", cmd.get_program()).into_bytes(),
+        command: format!("{cmd:?}"),
+    }
+}
+
+fn command_through_argfile(cmd: &Command, argfile: &Path) -> Command {
+    let mut argument = OsString::from("@");
+    argument.push(argfile);
+    let mut through_argfile = Command::new(cmd.get_program());
+    through_argfile.arg(argument);
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => through_argfile.env(key, value),
+            None => through_argfile.env_remove(key),
+        };
+    }
+    if let Some(folder) = cmd.get_current_dir() {
+        through_argfile.current_dir(folder);
+    }
+    through_argfile
 }
 
 /// Fail the test when mismatches are found, if provided the command string

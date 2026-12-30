@@ -1,7 +1,9 @@
 use super::*;
 use crate::diagnostics::Level;
 use crate::diagnostics::Message;
+use bstr::ByteSlice;
 use spanned::{Span, Spanned};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 fn config() -> Config {
@@ -506,4 +508,85 @@ fn main() {
             _ => panic!("{:#?}", errors),
         }
     }
+}
+
+fn argfile_scratch(test: &str) -> (PathBuf, Config) {
+    let scratch = std::env::temp_dir().join(format!("ui_test-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let config = Config {
+        out_dir: scratch.join("out"),
+        ..Config::dummy()
+    };
+    (scratch, config)
+}
+
+#[test]
+fn run_command_passes_rustc_a_too_long_command_line_through_an_argfile() {
+    let (scratch, config) = argfile_scratch("argfile-too-long");
+    let rustc = CommandBuilder::rustc();
+    let mut cmd = rustc.build(&config.out_dir);
+    cmd.arg("--print=sysroot");
+    for index in 0..200_000 {
+        cmd.arg(format!("-Ldependency=folder-{index}"));
+    }
+    let output = config.run_command(&mut cmd, &rustc, None).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_dir(&config.out_dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn run_command_gives_rustc_started_through_an_argfile_its_stdin() {
+    let (scratch, config) = argfile_scratch("argfile-stdin");
+    let stdin = scratch.join("input.rs");
+    std::fs::write(&stdin, "compile_error!(\"read from stdin\");\n").unwrap();
+    let rustc = CommandBuilder::rustc();
+    let mut cmd = rustc.build(&config.out_dir);
+    cmd.args(["-", "--crate-type=lib", "--emit=metadata"]);
+    let output = config.run_command(&mut cmd, &rustc, Some(&stdin)).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        output.stderr.contains_str("read from stdin"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_dir(&config.out_dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+fn assert_rustc_starts_directly(test: &str, args: impl FnOnce(&Path) -> Vec<OsString>) {
+    let (scratch, config) = argfile_scratch(test);
+    let rustc = CommandBuilder::rustc();
+    let mut cmd = rustc.build(&config.out_dir);
+    cmd.args(args(&scratch));
+    let output = config.run_command(&mut cmd, &rustc, None).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!config.out_dir.exists());
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn run_command_starts_rustc_directly_when_an_argument_holds_a_line_break() {
+    assert_rustc_starts_directly("argfile-line-break", |_| {
+        vec!["--print=sysroot".into(), "-Lline\nbreak".into()]
+    });
+}
+
+#[test]
+fn run_command_starts_rustc_directly_when_an_argument_names_an_argfile() {
+    assert_rustc_starts_directly("argfile-nested", |scratch| {
+        let flags = scratch.join("flags");
+        std::fs::write(&flags, "--print=sysroot\n").unwrap();
+        let mut argfile = OsString::from("@");
+        argfile.push(flags);
+        vec![argfile]
+    });
 }

@@ -215,8 +215,10 @@ fn compile_fixed(
         cmd.arg("--crate-name")
             .arg(format!("__{crate_name}_{}", i + 1));
         build_manager.add_new_job(fixed_config, move |fixed_config| {
-            let output = cmd.output().unwrap();
-            fixed_config.aborted()?;
+            let output =
+                fixed_config
+                    .config
+                    .run_command(&mut cmd, &fixed_config.config.program, None)?;
             if output.status.success() {
                 Ok(TestOk::Ok)
             } else {

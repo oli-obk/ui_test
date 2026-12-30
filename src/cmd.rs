@@ -23,6 +23,10 @@ pub struct CommandBuilder {
     pub envs: Vec<(OsString, Option<OsString>)>,
     /// A flag to add in order to make the command print the cfgs it supports
     pub cfg_flag: Option<OsString>,
+    /// Whether the binary reads its arguments from an `@path` argfile, one per line, as rustc
+    /// does. They are then always passed that way, so no command line grows past the system's
+    /// limit.
+    pub argfile: bool,
 }
 
 impl CommandBuilder {
@@ -41,6 +45,7 @@ impl CommandBuilder {
             input_file_flag: Some("--manifest-path".into()),
             envs: vec![],
             cfg_flag: None,
+            argfile: false,
         }
     }
 
@@ -56,6 +61,7 @@ impl CommandBuilder {
             input_file_flag: None,
             envs: vec![],
             cfg_flag: Some("--print=cfg".into()),
+            argfile: true,
         }
     }
 
@@ -69,6 +75,7 @@ impl CommandBuilder {
             input_file_flag: None,
             envs: vec![],
             cfg_flag: None,
+            argfile: false,
         }
     }
 
