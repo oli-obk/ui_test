@@ -13,7 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dependency folders are passed to rustc as `-L dependency=<folder>` instead of `-L <folder>`, so rustc on Windows no longer puts each of them in front of `PATH` when loading proc macros. Build scripts' search paths keep the kind cargo reports for them.
+
 ### Changed
+
+- `Dependencies` has a new public field, `linked_paths`, for build scripts' search paths, which `import_paths` no longer holds.
 
 ## [0.30.6] - 2026-05-29
 
